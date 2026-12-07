@@ -8,6 +8,7 @@ object ForwardStatus {
     const val SENDING = "SENDING"
     const val SENT = "SENT"
     const val FAILED = "FAILED"
+    const val SKIPPED = "SKIPPED"
 }
 
 @Entity(tableName = "forward_records")
@@ -28,5 +29,6 @@ data class ForwardRecordEntity(
     val lastError: String? = null,
     val createdAtMillis: Long,
     val sentAtMillis: Long? = null,
-    val isTest: Boolean = false
+    val isTest: Boolean = false,
+    val diagnosticInfo: String? = null
 )

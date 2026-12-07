@@ -22,6 +22,7 @@ import com.jadefairbanks.tracktikhelper.email.EmailMessage
 import com.jadefairbanks.tracktikhelper.email.GmailAuthUiResult
 import com.jadefairbanks.tracktikhelper.email.SendResult
 import com.jadefairbanks.tracktikhelper.service.ForwarderForegroundService
+import com.jadefairbanks.tracktikhelper.service.ListenerDiagnostics
 import com.jadefairbanks.tracktikhelper.service.NotificationAccessHelper
 import com.jadefairbanks.tracktikhelper.service.TrackTikNotificationListenerService
 import com.jadefairbanks.tracktikhelper.worker.ForwardWorkScheduler
@@ -61,6 +62,8 @@ data class MainUiState(
     val lastSent: ForwardRecordEntity? = null,
     val isListenerConnected: Boolean = false,
     val isForegroundServiceRunning: Boolean = false,
+    val foregroundServiceError: String? = null,
+    val listenerDiagnostics: ListenerDiagnostics = ListenerDiagnostics(),
     val system: SystemStatusSnapshot = SystemStatusSnapshot(),
     val transient: TransientUiState = TransientUiState()
 ) {
@@ -91,10 +94,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val systemStatus = MutableStateFlow(readSystemStatus())
     private val transientState = MutableStateFlow(TransientUiState())
 
+    private data class ServiceBundle(
+        val connected: Boolean,
+        val fgsRunning: Boolean,
+        val fgsError: String?,
+        val diagnostics: ListenerDiagnostics
+    )
+
     private val serviceStateFlow = combine(
         TrackTikNotificationListenerService.isConnected,
-        ForwarderForegroundService.isRunning
-    ) { connected, fgsRunning -> connected to fgsRunning }
+        ForwarderForegroundService.isRunning,
+        ForwarderForegroundService.lastStartError,
+        TrackTikNotificationListenerService.diagnostics
+    ) { connected, fgsRunning, fgsError, diagnostics ->
+        ServiceBundle(connected, fgsRunning, fgsError, diagnostics)
+    }
 
     private val dataStateFlow = combine(
         preferences.settingsFlow,
@@ -110,14 +124,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         serviceStateFlow,
         systemStatus,
         transientState
-    ) { data, (connected, fgsRunning), sys, trans ->
+    ) { data, svc, sys, trans ->
         MainUiState(
             settings = data.settings,
             recentHistory = data.history,
             pendingCount = data.pendingCount,
             lastSent = data.lastSent,
-            isListenerConnected = connected,
-            isForegroundServiceRunning = fgsRunning,
+            isListenerConnected = svc.connected,
+            isForegroundServiceRunning = svc.fgsRunning,
+            foregroundServiceError = svc.fgsError,
+            listenerDiagnostics = svc.diagnostics,
             system = sys,
             transient = trans
         )
@@ -164,11 +180,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val settings = preferences.getSettings()
             if (settings.forwardingEnabled && snapshot.notificationAccessGranted) {
-                NotificationAccessHelper.requestListenerRebind(app)
+                if (!TrackTikNotificationListenerService.isConnected.value) {
+                    NotificationAccessHelper.requestListenerRebind(app)
+                }
                 ForwarderForegroundService.startIfEligible(app)
+                ForwardWorkScheduler.scheduleWatchdog(app)
             } else if (!settings.forwardingEnabled) {
                 ForwarderForegroundService.stop(app)
+                ForwardWorkScheduler.cancelWatchdog(app)
             }
+        }
+    }
+
+    fun reconnectListener() {
+        if (!NotificationAccessHelper.isNotificationAccessGranted(app)) {
+            showSnackbar("Grant Notification Access first")
+            return
+        }
+        NotificationAccessHelper.forceRebindListener(app)
+        ForwarderForegroundService.startIfEligible(app)
+        ForwardWorkScheduler.scheduleWatchdog(app)
+        showSnackbar("Requested listener rebind and started foreground service")
+    }
+
+    fun startForegroundServiceNow() {
+        if (ForwarderForegroundService.startIfEligible(app)) {
+            showSnackbar("Foreground service started")
+        } else {
+            showSnackbar(ForwarderForegroundService.lastStartError.value ?: "Could not start foreground service")
         }
     }
 
@@ -189,10 +228,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (NotificationAccessHelper.isNotificationAccessGranted(app)) {
                     NotificationAccessHelper.requestListenerRebind(app)
                     ForwarderForegroundService.startIfEligible(app)
+                    ForwardWorkScheduler.scheduleWatchdog(app)
                 }
                 showSnackbar("Forwarding enabled")
             } else {
                 ForwarderForegroundService.stop(app)
+                ForwardWorkScheduler.cancelWatchdog(app)
                 showSnackbar("Forwarding paused")
             }
         }

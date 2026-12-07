@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
 
 sealed interface EnqueueResult {
     data class Enqueued(val recordId: Long) : EnqueueResult
-    data object Duplicate : EnqueueResult
+    data class Duplicate(val reason: String, val recordId: Long) : EnqueueResult
 }
 
 class ForwardRepository(private val db: AppDatabase) {
@@ -20,17 +20,21 @@ class ForwardRepository(private val db: AppDatabase) {
     private val recordDao = db.forwardRecordDao()
     private val dedupeDao = db.dedupeDao()
 
-    val recentHistory: Flow<List<ForwardRecordEntity>> = recordDao.observeRecent(limit = 20)
+    val recentHistory: Flow<List<ForwardRecordEntity>> = recordDao.observeRecent(limit = 30)
     val pendingCount: Flow<Int> = recordDao.observePendingCount()
     val lastSent: Flow<ForwardRecordEntity?> = recordDao.observeLastSent()
 
     suspend fun enqueueIfNew(
         captured: CapturedNotification,
         destinationEmail: String,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        diagnosticInfo: String? = null
     ): EnqueueResult {
         return db.withTransaction {
             dedupeDao.pruneExpired(nowMillis)
+
+            val subject = EmailFormatter.formatSubject(captured.title)
+            val emailBody = EmailFormatter.formatBody(captured)
 
             if (!captured.isTest) {
                 val keyPostTimeId = DedupePolicy.keyPostTimeId(
@@ -43,11 +47,35 @@ class ForwardRepository(private val db: AppDatabase) {
                     body = captured.body
                 )
 
-                val isDuplicate = dedupeDao.existsActive(keyPostTimeId, nowMillis) ||
-                    dedupeDao.existsActive(inPlaceContentId, nowMillis)
+                val matchedKeyPostTime = dedupeDao.existsActive(keyPostTimeId, nowMillis)
+                val matchedInPlace = !matchedKeyPostTime && dedupeDao.existsActive(inPlaceContentId, nowMillis)
 
-                if (isDuplicate) {
-                    return@withTransaction EnqueueResult.Duplicate
+                if (matchedKeyPostTime || matchedInPlace) {
+                    val reason = if (matchedKeyPostTime) {
+                        "Duplicate notification (same key + postTime within 7-day window)"
+                    } else {
+                        "Duplicate in-place update (same key + text within 2-minute window)"
+                    }
+                    val skippedId = recordDao.insert(
+                        ForwardRecordEntity(
+                            notificationKey = captured.notificationKey,
+                            title = captured.title,
+                            body = captured.body,
+                            postTimeMillis = captured.postTimeMillis,
+                            packageName = captured.packageName,
+                            appName = captured.appName,
+                            destinationEmail = destinationEmail.trim(),
+                            subject = subject,
+                            emailBody = emailBody,
+                            status = ForwardStatus.SKIPPED,
+                            lastError = reason,
+                            createdAtMillis = nowMillis,
+                            isTest = false,
+                            diagnosticInfo = diagnosticInfo
+                        )
+                    )
+                    recordDao.pruneOldHistory(keepLimit = 100)
+                    return@withTransaction EnqueueResult.Duplicate(reason = reason, recordId = skippedId)
                 }
 
                 dedupeDao.insert(
@@ -64,8 +92,6 @@ class ForwardRepository(private val db: AppDatabase) {
                 )
             }
 
-            val subject = EmailFormatter.formatSubject(captured.title)
-            val emailBody = EmailFormatter.formatBody(captured)
             val recordId = recordDao.insert(
                 ForwardRecordEntity(
                     notificationKey = captured.notificationKey,
@@ -79,11 +105,49 @@ class ForwardRepository(private val db: AppDatabase) {
                     emailBody = emailBody,
                     status = ForwardStatus.PENDING,
                     createdAtMillis = nowMillis,
-                    isTest = captured.isTest
+                    isTest = captured.isTest,
+                    diagnosticInfo = diagnosticInfo
                 )
             )
             recordDao.pruneOldHistory(keepLimit = 100)
             EnqueueResult.Enqueued(recordId)
+        }
+    }
+
+    suspend fun recordSkipped(
+        notificationKey: String,
+        title: String,
+        body: String,
+        postTimeMillis: Long,
+        packageName: String,
+        appName: String,
+        destinationEmail: String,
+        reason: String,
+        diagnosticInfo: String? = null,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long {
+        return db.withTransaction {
+            val cleanTitle = title.trim().ifEmpty { "(Empty title)" }
+            val recordId = recordDao.insert(
+                ForwardRecordEntity(
+                    notificationKey = notificationKey,
+                    title = cleanTitle,
+                    body = body.trim(),
+                    postTimeMillis = postTimeMillis,
+                    packageName = packageName,
+                    appName = appName,
+                    destinationEmail = destinationEmail.trim(),
+                    subject = EmailFormatter.formatSubject(cleanTitle),
+                    emailBody = "",
+                    status = ForwardStatus.SKIPPED,
+                    lastError = reason.take(500),
+                    createdAtMillis = nowMillis,
+                    isTest = false,
+                    diagnosticInfo = diagnosticInfo?.take(500)
+                )
+            )
+            recordDao.pruneOldHistory(keepLimit = 100)
+            recordId
         }
     }
 

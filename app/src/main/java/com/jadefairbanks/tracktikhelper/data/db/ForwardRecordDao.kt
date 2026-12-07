@@ -76,7 +76,7 @@ interface ForwardRecordDao {
         LIMIT :limit
         """
     )
-    fun observeRecent(limit: Int = 20): Flow<List<ForwardRecordEntity>>
+    fun observeRecent(limit: Int = 30): Flow<List<ForwardRecordEntity>>
 
     @Query(
         """
@@ -99,7 +99,7 @@ interface ForwardRecordDao {
     @Query(
         """
         DELETE FROM forward_records
-        WHERE status IN ('SENT', 'FAILED')
+        WHERE status IN ('SENT', 'FAILED', 'SKIPPED')
           AND id NOT IN (
             SELECT id FROM forward_records
             ORDER BY createdAtMillis DESC, id DESC

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +20,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
@@ -55,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,7 +76,10 @@ fun MainScreen(
     snackbarHostState: SnackbarHostState,
     onToggleForwarding: (Boolean) -> Unit,
     onOpenNotificationAccess: () -> Unit,
+    onRequestPostNotifications: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
+    onReconnectListener: () -> Unit,
+    onStartForegroundService: () -> Unit,
     onSelectApp: (packageName: String, appName: String) -> Unit,
     onRefreshApps: () -> Unit,
     onUpdateDestinationEmail: (String) -> Boolean,
@@ -116,7 +121,10 @@ fun MainScreen(
                     uiState = uiState,
                     onToggleForwarding = onToggleForwarding,
                     onOpenNotificationAccess = onOpenNotificationAccess,
+                    onRequestPostNotifications = onRequestPostNotifications,
                     onRequestBatteryExemption = onRequestBatteryExemption,
+                    onReconnectListener = onReconnectListener,
+                    onStartForegroundService = onStartForegroundService,
                     onRetryQueueNow = onRetryQueueNow
                 )
             }
@@ -152,12 +160,12 @@ fun MainScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Recent History",
+                        text = "Recent History & Listener Log",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Last ${uiState.recentHistory.size} of 20",
+                        text = "Last ${uiState.recentHistory.size} of 30",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -168,7 +176,7 @@ fun MainScreen(
                 item {
                     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "No TrackTik notifications forwarded yet. Tap \"Send Test Email\" above to verify delivery.",
+                            text = "No monitored notifications seen yet. Every notification posted by your selected TrackTik app (forwarded or skipped) will appear here.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp)
@@ -224,7 +232,10 @@ private fun StatusControlCard(
     uiState: MainUiState,
     onToggleForwarding: (Boolean) -> Unit,
     onOpenNotificationAccess: () -> Unit,
+    onRequestPostNotifications: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
+    onReconnectListener: () -> Unit,
+    onStartForegroundService: () -> Unit,
     onRetryQueueNow: () -> Unit
 ) {
     val (statusLabel, badgeBg, badgeFg) = when {
@@ -236,10 +247,12 @@ private fun StatusControlCard(
             Triple("Select TrackTik App", StatusColors.WarningBg, StatusColors.WarningFg)
         !uiState.isEmailConfigured ->
             Triple("Sign In Required", StatusColors.WarningBg, StatusColors.WarningFg)
-        uiState.isListenerConnected ->
+        uiState.isListenerConnected && uiState.isForegroundServiceRunning ->
             Triple("Listener Active", StatusColors.SuccessBg, StatusColors.SuccessFg)
+        uiState.isListenerConnected ->
+            Triple("Listener Bound (FGS Stopped)", StatusColors.WarningBg, StatusColors.WarningFg)
         else ->
-            Triple("Enabled (Connecting…)", StatusColors.WarningBg, StatusColors.WarningFg)
+            Triple("Listener Disconnected", StatusColors.ErrorBg, StatusColors.ErrorFg)
     }
 
     Card(
@@ -270,6 +283,104 @@ private fun StatusControlCard(
             }
 
             HorizontalDivider()
+
+            // Listener Service Binding row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isListenerConnected) {
+                            Icons.Default.CheckCircle
+                        } else {
+                            Icons.Default.ErrorOutline
+                        },
+                        contentDescription = null,
+                        tint = if (uiState.isListenerConnected) StatusColors.SuccessFg else StatusColors.ErrorFg
+                    )
+                    Column {
+                        Text(
+                            text = "Notification Listener",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        val diag = uiState.listenerDiagnostics
+                        val detail = if (uiState.isListenerConnected) {
+                            val connectedAt = diag.lastConnectedAtMillis?.let { EmailFormatter.formatTimestamp(it) }
+                            "Bound • ${diag.totalSystemCallbacksSeen} OS callback(s) since launch" +
+                                (connectedAt?.let { "\nConnected: $it" }.orEmpty())
+                        } else {
+                            "Not bound by Android — tap Reconnect"
+                        }
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                TextButton(onClick = onReconnectListener) {
+                    Text("Reconnect")
+                }
+            }
+
+            // Foreground Service status row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isForegroundServiceRunning) {
+                            Icons.Default.NotificationsActive
+                        } else {
+                            Icons.Default.NotificationsOff
+                        },
+                        contentDescription = null,
+                        tint = if (uiState.isForegroundServiceRunning) StatusColors.SuccessFg else StatusColors.WarningFg
+                    )
+                    Column {
+                        Text(
+                            text = "Background Keep-Alive Service",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        val fgsDetail = when {
+                            uiState.isForegroundServiceRunning ->
+                                "Running (\"Forwarding TrackTik notifications\")"
+                            !uiState.foregroundServiceError.isNullOrBlank() ->
+                                uiState.foregroundServiceError
+                            else ->
+                                "Not running — tap Start"
+                        }
+                        Text(
+                            text = fgsDetail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (!uiState.foregroundServiceError.isNullOrBlank()) {
+                                StatusColors.ErrorFg
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+                if (!uiState.isForegroundServiceRunning && uiState.settings.forwardingEnabled) {
+                    TextButton(onClick = onStartForegroundService) {
+                        Text("Start")
+                    }
+                }
+            }
 
             // Notification Access row
             Row(
@@ -310,6 +421,42 @@ private fun StatusControlCard(
                 }
                 TextButton(onClick = onOpenNotificationAccess) {
                     Text(if (uiState.system.notificationAccessGranted) "Settings" else "Grant")
+                }
+            }
+
+            // POST_NOTIFICATIONS warning if denied on Android 13+
+            if (!uiState.system.postNotificationsGranted) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsOff,
+                            contentDescription = null,
+                            tint = StatusColors.WarningFg
+                        )
+                        Column {
+                            Text(
+                                text = "Status Notification Permission",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Required on Android 13+ to show the persistent forwarding notification",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    TextButton(onClick = onRequestPostNotifications) {
+                        Text("Allow")
+                    }
                 }
             }
 
@@ -474,7 +621,6 @@ private fun EmailSettingsCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Destination row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -510,7 +656,6 @@ private fun EmailSettingsCard(
 
             HorizontalDivider()
 
-            // Sender / Auth row
             val isSmtp = uiState.settings.emailTransport == EmailTransport.SMTP_FALLBACK
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -596,6 +741,7 @@ private fun HistoryItemCard(
     record: ForwardRecordEntity,
     onRetry: () -> Unit
 ) {
+    val isSkipped = record.status == ForwardStatus.SKIPPED
     val (label, bg, fg) = when (record.status) {
         ForwardStatus.SENT -> Triple("Sent", StatusColors.SuccessBg, StatusColors.SuccessFg)
         ForwardStatus.SENDING -> Triple("Sending", StatusColors.WarningBg, StatusColors.WarningFg)
@@ -604,6 +750,7 @@ private fun HistoryItemCard(
             StatusColors.WarningBg,
             StatusColors.WarningFg
         )
+        ForwardStatus.SKIPPED -> Triple("Skipped", StatusColors.InfoBg, StatusColors.InfoFg)
         else -> Triple("Failed", StatusColors.ErrorBg, StatusColors.ErrorFg)
     }
 
@@ -618,7 +765,7 @@ private fun HistoryItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = record.subject,
+                    text = if (isSkipped) record.title else record.subject,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -650,18 +797,29 @@ private fun HistoryItemCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.ErrorOutline,
+                        imageVector = if (isSkipped) Icons.Default.Info else Icons.Default.ErrorOutline,
                         contentDescription = null,
-                        tint = StatusColors.ErrorFg,
+                        tint = if (isSkipped) StatusColors.InfoFg else StatusColors.ErrorFg,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = record.lastError,
+                        text = if (isSkipped) "Skip reason: ${record.lastError}" else record.lastError,
                         style = MaterialTheme.typography.bodySmall,
-                        color = StatusColors.ErrorFg,
+                        color = if (isSkipped) StatusColors.InfoFg else StatusColors.ErrorFg,
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
+
+            if (!record.diagnosticInfo.isNullOrBlank()) {
+                Text(
+                    text = record.diagnosticInfo,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             if (record.status == ForwardStatus.FAILED) {

@@ -54,6 +54,8 @@ object StatusColors {
     val WarningFg = Color(0xFF92400E)
     val ErrorBg = Color(0xFFFEE2E2)
     val ErrorFg = Color(0xFF991B1B)
+    val InfoBg = Color(0xFFE0E7FF)
+    val InfoFg = Color(0xFF3730A3)
     val NeutralBg = Color(0xFFE2E8F0)
     val NeutralFg = Color(0xFF334155)
 }

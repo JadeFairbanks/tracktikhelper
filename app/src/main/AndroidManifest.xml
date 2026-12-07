@@ -52,7 +52,8 @@
         <service
             android:name=".service.ForwarderForegroundService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps TrackTik notification listener active for reliable shift-change email forwarding" />

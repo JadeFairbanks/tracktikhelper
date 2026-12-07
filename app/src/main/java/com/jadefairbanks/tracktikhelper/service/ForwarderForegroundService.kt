@@ -10,20 +10,34 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.jadefairbanks.tracktikhelper.MainActivity
 import com.jadefairbanks.tracktikhelper.R
+import com.jadefairbanks.tracktikhelper.TrackTikForwarderApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * Low-priority foreground service (FR7) displaying "Forwarding TrackTik notifications"
- * so Android does not kill the listener process in the background.
+ * so Android does not kill the listener process in the background. Also periodically checks
+ * that TrackTikNotificationListenerService remains bound and requests rebind if disconnected.
  */
 class ForwarderForegroundService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var heartbeatJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,7 +48,10 @@ class ForwarderForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            Log.i(TAG, "ForwarderForegroundService stopping on request")
             _isRunning.value = false
+            _lastStartError.value = null
+            heartbeatJob?.cancel()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -50,17 +67,63 @@ class ForwarderForegroundService : Service() {
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
             _isRunning.value = true
-        } catch (_: Exception) {
+            _lastStartError.value = null
+            Log.i(TAG, "ForwarderForegroundService started in foreground")
+        } catch (e: Exception) {
+            val msg = "Foreground service failed to start: ${e.javaClass.simpleName}: ${e.localizedMessage}"
+            Log.e(TAG, msg, e)
             _isRunning.value = false
+            _lastStartError.value = msg
             stopSelf()
             return START_NOT_STICKY
         }
 
+        if (!TrackTikNotificationListenerService.isConnected.value &&
+            NotificationAccessHelper.isNotificationAccessGranted(applicationContext)
+        ) {
+            NotificationAccessHelper.requestListenerRebind(applicationContext)
+        }
+
+        startListenerWatchdogLoop()
         return START_STICKY
+    }
+
+    private fun startListenerWatchdogLoop() {
+        if (heartbeatJob?.isActive == true) return
+        heartbeatJob = serviceScope.launch {
+            while (isActive) {
+                delay(HEARTBEAT_INTERVAL_MS)
+                val app = applicationContext as? TrackTikForwarderApp ?: continue
+                val settings = app.preferences.getSettings()
+                if (!settings.forwardingEnabled) {
+                    stop(applicationContext)
+                    break
+                }
+                if (NotificationAccessHelper.isNotificationAccessGranted(applicationContext) &&
+                    !TrackTikNotificationListenerService.isConnected.value
+                ) {
+                    Log.w(TAG, "Foreground watchdog detected disconnected listener; requesting rebind")
+                    NotificationAccessHelper.requestListenerRebind(applicationContext)
+                }
+            }
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        Log.i(TAG, "App task removed from Recents; keeping listener alive")
+        if (NotificationAccessHelper.isNotificationAccessGranted(applicationContext) &&
+            !TrackTikNotificationListenerService.isConnected.value
+        ) {
+            NotificationAccessHelper.requestListenerRebind(applicationContext)
+        }
     }
 
     override fun onDestroy() {
         _isRunning.value = false
+        heartbeatJob?.cancel()
+        serviceScope.cancel()
+        Log.i(TAG, "ForwarderForegroundService destroyed")
         super.onDestroy()
     }
 
@@ -104,22 +167,33 @@ class ForwarderForegroundService : Service() {
     }
 
     companion object {
+        private const val TAG = "TrackTikForwarder"
         private const val CHANNEL_ID = "tracktik_forwarder_service"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_STOP = "com.jadefairbanks.tracktikhelper.action.STOP_FGS"
+        private const val HEARTBEAT_INTERVAL_MS = 5L * 60L * 1000L
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-        fun startIfEligible(context: Context) {
-            if (!NotificationAccessHelper.isNotificationAccessGranted(context)) return
+        private val _lastStartError = MutableStateFlow<String?>(null)
+        val lastStartError: StateFlow<String?> = _lastStartError.asStateFlow()
+
+        fun startIfEligible(context: Context): Boolean {
+            if (!NotificationAccessHelper.isNotificationAccessGranted(context)) {
+                _lastStartError.value = "Notification Access not granted"
+                return false
+            }
             val intent = Intent(context.applicationContext, ForwarderForegroundService::class.java)
-            try {
+            return try {
                 ContextCompat.startForegroundService(context.applicationContext, intent)
-            } catch (_: Exception) {
-                // On Android 12–15, starting FGS from certain background states may be restricted
-                // unless battery optimization exemption is granted; listener service will start it
-                // as soon as it binds or when the app opens.
+                _lastStartError.value = null
+                true
+            } catch (e: Exception) {
+                val msg = "Could not start foreground service: ${e.javaClass.simpleName}: ${e.localizedMessage}"
+                Log.w(TAG, msg, e)
+                _lastStartError.value = msg
+                false
             }
         }
 
@@ -131,6 +205,7 @@ class ForwarderForegroundService : Service() {
             } catch (_: Exception) {
             }
             _isRunning.value = false
+            _lastStartError.value = null
         }
     }
 }

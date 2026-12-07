@@ -11,8 +11,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Restores listener binding, foreground service, and pending queue processing after reboot
- * or app update without requiring the user to open the app (FR8, AC4).
+ * Restores listener binding, foreground service, periodic watchdog, and pending queue processing
+ * after reboot or app update without requiring the user to open the app (FR8, AC4).
  */
 class BootCompletedReceiver : BroadcastReceiver() {
 
@@ -36,8 +36,13 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 if (settings.forwardingEnabled &&
                     NotificationAccessHelper.isNotificationAccessGranted(appContext)
                 ) {
-                    NotificationAccessHelper.requestListenerRebind(appContext)
+                    if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                        NotificationAccessHelper.forceRebindListener(appContext)
+                    } else {
+                        NotificationAccessHelper.requestListenerRebind(appContext)
+                    }
                     ForwarderForegroundService.startIfEligible(appContext)
+                    ForwardWorkScheduler.scheduleWatchdog(appContext)
                 }
 
                 if (app.repository.getPendingRecords().isNotEmpty()) {
