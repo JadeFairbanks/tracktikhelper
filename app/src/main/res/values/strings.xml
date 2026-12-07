@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">TrackTik Forwarder</string>
+    <string name="listener_service_label">TrackTik Notification Forwarder</string>
+    <string name="fgs_channel_name">Forwarding Service</string>
+    <string name="fgs_channel_description">Keeps TrackTik notification forwarding active in the background.</string>
+    <string name="fgs_notification_title">TrackTik Forwarder</string>
+    <string name="fgs_notification_text">Forwarding TrackTik notifications</string>
+</resources>

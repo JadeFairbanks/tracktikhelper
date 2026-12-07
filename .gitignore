@@ -1,0 +1,37 @@
+# Gradle
+.gradle/
+build/
+app/build/
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+
+# Local configuration & SDK paths
+local.properties
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Signing keys, keystores, and OAuth credentials (NEVER commit secrets!)
+*.jks
+*.keystore
+*.p12
+*.pem
+google-services.json
+client_secret*.json
+credentials*.json
+secrets.properties
+.env
+.env.*
+
+# Android Studio / Profiler / Captures
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
